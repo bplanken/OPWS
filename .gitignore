@@ -1,0 +1,17 @@
+# Godot 4 local cache & build outputs
+.godot/
+build/
+
+# Unused concept art, raw source videos, and unused audio tracks
+img/
+video/*.mp4
+video/*.mp4.import
+audio/lvl01_music.mp3
+audio/lvl01_music.mp3.import
+audio/LASERBLA.mp3
+audio/LASERBLA.mp3.import
+
+# Local MCP editor config & OS clutter
+.mcp.json
+.DS_Store
+Thumbs.db

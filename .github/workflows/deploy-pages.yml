@@ -1,0 +1,165 @@
+name: Deploy Operation Warpspeed to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+env:
+  GODOT_VERSION: "4.8"
+  GODOT_RELEASE_TAG: "4.8-stable"
+  GODOT_TEMPLATE_DIR: "4.8.stable"
+  GODOT_MCP_RUNTIME: "0"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Godot binary and Web export templates
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/bin/godot
+            ~/.local/share/godot/export_templates/${{ env.GODOT_TEMPLATE_DIR }}
+          key: godot-${{ env.GODOT_RELEASE_TAG }}-web-v1
+
+      - name: Install Godot ${{ env.GODOT_RELEASE_TAG }} (Linux) and Web export templates
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin" "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}"
+
+          echo "Downloading Godot ${GODOT_RELEASE_TAG} Linux binary..."
+          curl -fSL -o /tmp/godot.zip \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE_TAG}/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64.zip"
+          unzip -o /tmp/godot.zip -d /tmp/godot_bin
+          mv "/tmp/godot_bin/Godot_v${GODOT_RELEASE_TAG}_linux.x86_64" "$HOME/.local/bin/godot"
+          chmod +x "$HOME/.local/bin/godot"
+          rm -rf /tmp/godot.zip /tmp/godot_bin
+
+          echo "Fetching Web export templates via HTTP Range requests (avoids 1.3 GB full archive)..."
+          python3 - <<'PY'
+          import os, struct, urllib.request, zlib
+
+          tag = os.environ["GODOT_RELEASE_TAG"]
+          tpl_dir = os.path.expanduser(f"~/.local/share/godot/export_templates/{os.environ['GODOT_TEMPLATE_DIR']}")
+          url = f"https://github.com/godotengine/godot/releases/download/{tag}/Godot_v{tag}_export_templates.tpz"
+          wanted = {
+              "version.txt",
+              "web_nothreads_release.zip",
+              "web_nothreads_debug.zip",
+              "web_release.zip",
+              "web_debug.zip",
+          }
+
+          req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "github-actions"})
+          with urllib.request.urlopen(req) as resp:
+              final_url = resp.geturl()
+              total_size = int(resp.headers["Content-Length"])
+
+          def fetch_range(start, end):
+              r = urllib.request.Request(
+                  final_url,
+                  headers={"Range": f"bytes={start}-{end}", "User-Agent": "github-actions"},
+              )
+              with urllib.request.urlopen(r) as resp:
+                  return resp.read()
+
+          tail = fetch_range(max(0, total_size - 65536), total_size - 1)
+          eocd_pos = tail.rfind(b"PK\x05\x06")
+          if eocd_pos < 0:
+              raise RuntimeError("ZIP EOCD not found")
+          _, _, _, _, cd_size, cd_offset, _ = struct.unpack_from("<HHHHIIH", tail, eocd_pos + 4)
+          if cd_offset == 0xFFFFFFFF or cd_size == 0xFFFFFFFF:
+              loc_pos = tail.rfind(b"PK\x06\x07", 0, eocd_pos)
+              _, z64_offset, _ = struct.unpack_from("<IQI", tail, loc_pos + 4)
+              z64 = fetch_range(z64_offset, z64_offset + 56)
+              _, _, _, _, _, _, _, cd_size, cd_offset = struct.unpack_from("<QHHIIQQQQ", z64, 4)
+
+          cd = fetch_range(cd_offset, cd_offset + cd_size - 1)
+          pos = 0
+          extracted = set()
+          while pos < len(cd) and cd[pos:pos + 4] == b"PK\x01\x02":
+              (_, _, _, method, _, _, crc32, comp_sz, uncomp_sz,
+               name_len, extra_len, comment_len, _, _, _, lh_off) = struct.unpack_from("<HHHHHHIIIHHHHHII", cd, pos + 4)
+              name = cd[pos + 46:pos + 46 + name_len].decode("utf-8", errors="replace")
+              extra = cd[pos + 46 + name_len:pos + 46 + name_len + extra_len]
+              pos += 46 + name_len + extra_len + comment_len
+              base = os.path.basename(name)
+              if base not in wanted:
+                  continue
+              if comp_sz == 0xFFFFFFFF or uncomp_sz == 0xFFFFFFFF or lh_off == 0xFFFFFFFF:
+                  ep = 0
+                  while ep + 4 <= len(extra):
+                      eid, esz = struct.unpack_from("<HH", extra, ep)
+                      ep += 4
+                      if eid == 0x0001:
+                          off = ep
+                          if uncomp_sz == 0xFFFFFFFF:
+                              uncomp_sz = struct.unpack_from("<Q", extra, off)[0]; off += 8
+                          if comp_sz == 0xFFFFFFFF:
+                              comp_sz = struct.unpack_from("<Q", extra, off)[0]; off += 8
+                          if lh_off == 0xFFFFFFFF:
+                              lh_off = struct.unpack_from("<Q", extra, off)[0]; off += 8
+                          break
+                      ep += esz
+              lh = fetch_range(lh_off, lh_off + 29)
+              lh_nlen, lh_elen = struct.unpack_from("<HH", lh, 26)
+              data_start = lh_off + 30 + lh_nlen + lh_elen
+              comp_bytes = fetch_range(data_start, data_start + comp_sz - 1)
+              raw = comp_bytes if method == 0 else zlib.decompress(comp_bytes, -15)
+              if (zlib.crc32(raw) & 0xFFFFFFFF) != crc32:
+                  raise RuntimeError(f"CRC mismatch for {base}")
+              out_path = os.path.join(tpl_dir, base)
+              with open(out_path, "wb") as f:
+                  f.write(raw)
+              extracted.add(base)
+              print(f"Installed {base} ({len(raw):,} bytes)")
+
+          missing = wanted - extracted
+          if missing:
+              raise RuntimeError(f"Missing Web templates: {sorted(missing)}")
+          PY
+
+      - name: Import Godot project resources
+        run: |
+          "$HOME/.local/bin/godot" --headless --path "$GITHUB_WORKSPACE" --import
+
+      - name: Export HTML5 Web release
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/build/web"
+          "$HOME/.local/bin/godot" --headless --path "$GITHUB_WORKSPACE" --export-release "Web" "$GITHUB_WORKSPACE/build/web/index.html"
+          touch "$GITHUB_WORKSPACE/build/web/.nojekyll"
+          ls -lh "$GITHUB_WORKSPACE/build/web"
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

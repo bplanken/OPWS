@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://b1elovdkhymw3"
+path="res://.godot/imported/Missile 2.mp3-f9c682ff62e4cb2c17770d0f6be59207.mp3str"
+
+[deps]
+
+source_file="res://audio/Missile 2.mp3"
+dest_files=["res://.godot/imported/Missile 2.mp3-f9c682ff62e4cb2c17770d0f6be59207.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

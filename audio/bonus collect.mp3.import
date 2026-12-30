@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://cgptc1irvkwrt"
+path="res://.godot/imported/bonus collect.mp3-4619d3a9a45fb0afc3a98a5306ed7f24.mp3str"
+
+[deps]
+
+source_file="res://audio/bonus collect.mp3"
+dest_files=["res://.godot/imported/bonus collect.mp3-4619d3a9a45fb0afc3a98a5306ed7f24.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4
